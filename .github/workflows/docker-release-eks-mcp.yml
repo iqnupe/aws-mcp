@@ -6,26 +6,14 @@ on:
     branches:
       - 'release/eks-mcp-v*'
 
-jobs:
-  extract-version:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-    steps:
-      - name: Extract version from branch name
-        id: ver
-        # Branch: release/eks-mcp-v1.0.0  →  version: v1.0.0
-        run: |
-          BRANCH="${{ github.ref_name }}"
-          VERSION="${BRANCH##*-}"
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "Building version: ${VERSION}"
+permissions:
+  contents: write
 
+jobs:
   build:
-    needs: extract-version
     uses: ./.github/workflows/docker-mcp-build.yml
     with:
       server_dir: eks-mcp-server
       image_name: eks-mcp-server
-      version: ${{ needs.extract-version.outputs.version }}
+      ref_name: ${{ github.ref_name }}
     secrets: inherit
