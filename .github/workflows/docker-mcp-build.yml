@@ -1,5 +1,5 @@
 # Reusable workflow: build, smoke-test, and publish one MCP Docker image.
-# Callers pass server_dir, image_name, and version; secrets are inherited.
+# Callers pass server_dir, image_name, and ref_name; version is extracted from ref_name.
 name: Docker MCP Build (Reusable)
 
 on:
@@ -13,8 +13,8 @@ on:
         description: 'Docker Hub image name (e.g. iam-mcp-server)'
         required: true
         type: string
-      version:
-        description: 'Semantic version tag (e.g. v1.0.0)'
+      ref_name:
+        description: 'Full branch name (e.g. release/iam-mcp-v1.0.0); version extracted from trailing segment'
         required: true
         type: string
     secrets:
@@ -31,12 +31,20 @@ permissions:
 jobs:
   build-test-publish:
     runs-on: ubuntu-latest
-    env:
-      SMOKE_IMAGE: mcp-smoke-test:${{ inputs.version }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Extract version from branch name
+        id: ver
+        # release/iam-mcp-v1.0.0  →  v1.0.0
+        run: |
+          REF="${{ inputs.ref_name }}"
+          VERSION="${REF##*-}"
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "smoke_image=mcp-smoke-test:${VERSION}" >> $GITHUB_OUTPUT
+          echo "Building version: ${VERSION}"
 
       - name: Write corporate CA bundle from secret
         run: printf '%s' "${{ secrets.HIG_ROOT_CA }}" > src/${{ inputs.server_dir }}/hig-ca-bundle.pem
@@ -72,13 +80,13 @@ jobs:
           context: src/${{ inputs.server_dir }}
           platforms: linux/amd64
           load: true
-          tags: ${{ env.SMOKE_IMAGE }}
+          tags: ${{ steps.ver.outputs.smoke_image }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Smoke test - CA bundle present and valid
         run: |
-          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          docker run --rm --entrypoint python3 ${{ steps.ver.outputs.smoke_image }} -c "
           import ssl, sys
           try:
               ssl.create_default_context().load_verify_locations('/app/hig-ca-bundle.pem')
@@ -89,7 +97,7 @@ jobs:
 
       - name: Smoke test - cert expiry check (alert only, does not fail)
         run: |
-          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          docker run --rm --entrypoint python3 ${{ steps.ver.outputs.smoke_image }} -c "
           from cryptography import x509
           import datetime, re
           bundle = open('/app/hig-ca-bundle.pem').read()
@@ -106,7 +114,7 @@ jobs:
 
       - name: Smoke test - SSL env vars are set in image
         run: |
-          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          docker run --rm --entrypoint python3 ${{ steps.ver.outputs.smoke_image }} -c "
           import os, sys
           failed = False
           for var in ['AWS_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE']:
@@ -126,7 +134,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ inputs.image_name }}:${{ inputs.version }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ inputs.image_name }}:${{ steps.ver.outputs.version }}
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ inputs.image_name }}:latest
           cache-from: type=gha
 
@@ -134,5 +142,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "docker-${{ inputs.version }}"
-          git push origin "docker-${{ inputs.version }}"
+          git tag "docker-${{ steps.ver.outputs.version }}"
+          git push origin "docker-${{ steps.ver.outputs.version }}"
