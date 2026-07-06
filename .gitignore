@@ -571,3 +571,6 @@ src/openapi-mcp-server/*.txt
 src/openapi-mcp-server/*-coverage.xml
 src/openapi-mcp-server/junit.xml
 executive-summary.md
+
+# Corporate CA bundle (written from HIG_ROOT_CA secret at build time)
+hig-ca-bundle.pem

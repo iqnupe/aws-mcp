@@ -1,0 +1,31 @@
+name: Release IaC MCP Docker Image
+
+# Triggered by pushing a release branch named: release/iac-mcp-vX.Y.Z
+on:
+  push:
+    branches:
+      - 'release/iac-mcp-v*'
+
+jobs:
+  extract-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Extract version from branch name
+        id: ver
+        # Branch: release/iac-mcp-v1.0.0  →  version: v1.0.0
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          VERSION="${BRANCH##*-}"
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "Building version: ${VERSION}"
+
+  build:
+    needs: extract-version
+    uses: ./.github/workflows/docker-mcp-build.yml
+    with:
+      server_dir: aws-iac-mcp-server
+      image_name: aws-iac-mcp-server
+      version: ${{ needs.extract-version.outputs.version }}
+    secrets: inherit

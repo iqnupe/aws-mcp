@@ -1,0 +1,138 @@
+# Reusable workflow: build, smoke-test, and publish one MCP Docker image.
+# Callers pass server_dir, image_name, and version; secrets are inherited.
+name: Docker MCP Build (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      server_dir:
+        description: 'Source directory under src/ (e.g. iam-mcp-server)'
+        required: true
+        type: string
+      image_name:
+        description: 'Docker Hub image name (e.g. iam-mcp-server)'
+        required: true
+        type: string
+      version:
+        description: 'Semantic version tag (e.g. v1.0.0)'
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+      HIG_ROOT_CA:
+        required: true
+
+permissions:
+  contents: write  # required to push docker-v* git tags
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+    env:
+      SMOKE_IMAGE: mcp-smoke-test:${{ inputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Write corporate CA bundle from secret
+        run: printf '%s' "${{ secrets.HIG_ROOT_CA }}" > src/${{ inputs.server_dir }}/hig-ca-bundle.pem
+
+      - name: Validate CA bundle (pre-build)
+        run: |
+          python3 -c "
+          import ssl, sys
+          try:
+              ssl.create_default_context().load_verify_locations('src/${{ inputs.server_dir }}/hig-ca-bundle.pem')
+              print('CA bundle is valid')
+          except Exception as e:
+              print(f'CA bundle validation failed: {e}', file=sys.stderr)
+              sys.exit(1)
+          "
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Build amd64-only and load locally for smoke tests
+      - name: Build amd64 image for smoke tests
+        uses: docker/build-push-action@v6
+        with:
+          context: src/${{ inputs.server_dir }}
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.SMOKE_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test - CA bundle present and valid
+        run: |
+          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          import ssl, sys
+          try:
+              ssl.create_default_context().load_verify_locations('/app/hig-ca-bundle.pem')
+              print('PASS: /app/hig-ca-bundle.pem is valid')
+          except Exception as e:
+              print(f'FAIL: {e}', file=sys.stderr); sys.exit(1)
+          "
+
+      - name: Smoke test - cert expiry check (alert only, does not fail)
+        run: |
+          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          from cryptography import x509
+          import datetime, re
+          bundle = open('/app/hig-ca-bundle.pem').read()
+          pems = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', bundle, re.DOTALL)
+          now = datetime.datetime.now(datetime.timezone.utc)
+          for pem in pems:
+              cert = x509.load_pem_x509_certificate(pem.encode())
+              subj = cert.subject.rfc4514_string()
+              days = (cert.not_valid_after_utc - now).days
+              if days <= 30:
+                  print(f'::warning::Certificate \"{subj}\" expires in {days} days')
+          print(f'Checked {len(pems)} certs. Expiry check complete.')
+          "
+
+      - name: Smoke test - SSL env vars are set in image
+        run: |
+          docker run --rm --entrypoint python3 ${{ env.SMOKE_IMAGE }} -c "
+          import os, sys
+          failed = False
+          for var in ['AWS_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE']:
+              val = os.environ.get(var, '')
+              if val:
+                  print(f'PASS: {var}={val}')
+              else:
+                  print(f'FAIL: {var} is not set', file=sys.stderr); failed = True
+          sys.exit(1 if failed else 0)
+          "
+
+      # Build multi-arch and push — only reached if smoke tests pass
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: src/${{ inputs.server_dir }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ inputs.image_name }}:${{ inputs.version }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ inputs.image_name }}:latest
+          cache-from: type=gha
+
+      - name: Tag release commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "docker-${{ inputs.version }}"
+          git push origin "docker-${{ inputs.version }}"

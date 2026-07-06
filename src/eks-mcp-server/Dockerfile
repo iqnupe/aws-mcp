@@ -56,6 +56,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Make the directory just in case it doesn't exist
 RUN mkdir -p /root/.local
 
+# Build combined CA bundle: certifi public CAs + corporate CA (Zscaler/Hartford)
+# hig-ca-bundle.pem is written from the HIG_ROOT_CA GitHub Actions secret at build time
+COPY hig-ca-bundle.pem /tmp/hig-ca-bundle-corp.pem
+RUN /app/.venv/bin/python3 -c "\
+import certifi, shutil; \
+shutil.copy(certifi.where(), '/app/hig-ca-bundle.pem'); \
+open('/app/hig-ca-bundle.pem', 'a').write(open('/tmp/hig-ca-bundle-corp.pem').read())"
+
 FROM public.ecr.aws/amazonlinux/amazonlinux@sha256:a450a74bfebfa936e7106d79c8b4b4dd0ca891c790513f84624da02a0e5531db
 
 # Place executables in the environment at the front of the path and include other binaries
@@ -76,6 +84,12 @@ COPY --from=uv --chown=app:app /app/.venv /app/.venv
 
 # Get healthcheck script
 COPY ./docker-healthcheck.sh /usr/local/bin/docker-healthcheck.sh
+
+# Combined CA bundle (corporate + public CAs) for Zscaler/Hartford environments
+COPY --from=uv --chown=app:app /app/hig-ca-bundle.pem /app/hig-ca-bundle.pem
+ENV AWS_CA_BUNDLE=/app/hig-ca-bundle.pem \
+    REQUESTS_CA_BUNDLE=/app/hig-ca-bundle.pem \
+    CURL_CA_BUNDLE=/app/hig-ca-bundle.pem
 
 # Run as non-root
 USER app
