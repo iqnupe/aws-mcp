@@ -142,5 +142,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "docker-${{ steps.ver.outputs.version }}"
-          git push origin "docker-${{ steps.ver.outputs.version }}"
+          git tag "${{ inputs.image_name }}-${{ steps.ver.outputs.version }}"
+          git push origin "${{ inputs.image_name }}-${{ steps.ver.outputs.version }}"
